@@ -1,0 +1,79 @@
+name: Kannada Daily
+on:
+  schedule:
+    # 02:30 UTC is 08:00 India time, every day. plan.js enforces the date range.
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: 'Preview offline, check account, or publish today if enabled and due'
+        options: [preview, check, publish]
+        default: preview
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: kannada-daily-feed
+  cancel-in-progress: false
+jobs:
+  daily:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.KANNADA_LIVE == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      DISABLE_SYSTEM_FONTS_LOAD: "1"
+      MODE: ${{ inputs.mode || 'publish' }}
+      KANNADA_LIVE: ${{ vars.KANNADA_LIVE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Select the lesson in India time
+        id: plan
+        run: |
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const plan = require('./plan.js');
+          const due = plan.dayDue();
+          console.log('day='+plan.current());
+          console.log('run='+(process.env.MODE !== 'publish' || (due!==null && process.env.KANNADA_LIVE==='true')));
+          NODE
+      - name: Render one Kannada card
+        if: steps.plan.outputs.run == 'true' && env.MODE != 'check'
+        run: |
+          npm ci --prefix automation --ignore-scripts --no-fund --no-audit
+          node automation/render.cjs "${{ steps.plan.outputs.day }}"
+          node -e "require('./automation/publish.cjs').validateImage(require('node:fs').readFileSync('post.jpg'))"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.MODE == 'preview'
+        with:
+          name: kannada-preview
+          path: |
+            post.jpg
+            caption.txt
+          retention-days: 3
+      - name: Verify Instagram account only
+        if: env.MODE == 'check'
+        run: node automation/publish.cjs
+        env:
+          IG_USERNAME: ${{ secrets.IG_USERNAME }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      - name: Publish the due feed post
+        if: steps.plan.outputs.run == 'true' && env.MODE == 'publish'
+        run: node automation/publish.cjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IG_USERNAME: ${{ secrets.IG_USERNAME }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          RENDER_DAY: ${{ steps.plan.outputs.day }}
+      - name: Check long-lived token renewal every 28 days
+        if: steps.plan.outputs.run == 'true' && env.MODE == 'publish' && github.event_name == 'schedule'
+        run: node automation/publish.cjs renew
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_SECRET_WRITER: ${{ secrets.IG_SECRET_WRITER }}
+          RENDER_DAY: ${{ steps.plan.outputs.day }}

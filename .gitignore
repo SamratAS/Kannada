@@ -1,0 +1,6 @@
+node_modules/
+post.jpg
+caption.txt
+.env
+.env.*
+*.log
